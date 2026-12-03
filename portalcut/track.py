@@ -141,14 +141,15 @@ def load(path: Path) -> dict:
 
 
 def debug_video(proxy: Path, tracks: dict, w: int, h: int, fps: float, out: Path, seconds: float = DEBUG_SECONDS,
-                label: str | None = None) -> None:
-    """First `seconds` of the proxy at the sample rate with boxes drawn, labelled by track ID or `label`."""
+                label: str | None = None, start: float = 0.0) -> None:
+    """`seconds` of the proxy from `start` at the sample rate with boxes drawn, labelled by track ID or `label`."""
+    f0 = int(round(start * fps))
     enc = subprocess.Popen(
         ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps),
          "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", str(out)],
         stdin=subprocess.PIPE,
     )
-    for i, frame in enumerate(read_frames(proxy, w, h, fps, seconds)):
+    for i, frame in enumerate(read_frames(proxy, w, h, fps, seconds, f0 / fps), f0):
         img = Image.fromarray(frame)
         d = ImageDraw.Draw(img)
         m = tracks["frame"] == i

@@ -89,29 +89,46 @@ def sam2_track(frames, seed_index, box, direction):
     return masks[1:]  # first output is the seed frame itself
 
 
-def fill(proxy, w, h, player, ball, n_frames_total, fps=5, seconds=3.0, max_runs=60,
-         track_fn=None, on_progress=lambda p: None):
-    t0 = time.time()
+def run_seed(proxy, w, h, s, fps, track_fn=None):
+    """Boxes SAM 2 finds after one seed, in travel order, up to the first implausible box (size or jump)."""
     track_fn = track_fn or sam2_track
+    start = s["frame"] if s["direction"] == "forward" else max(0, s["frame"] - s["limit"])
+    frames = _decode(proxy, w, h, start, s["limit"] + 1, fps)
+    si = s["frame"] - start
+    out = []
+    if si < len(frames):
+        prev = s["box"]
+        for m in track_fn(frames, si, s["box"], s["direction"])[:s["limit"]]:
+            b = None if m is None else mask_to_box(m)
+            if b is None or not keep(b, prev, s["box"]):
+                break
+            out.append(b)
+            prev = b
+    return out
+
+
+def fill(proxy, w, h, player, ball, n_frames_total, fps=5, seconds=3.0, max_runs=60,
+         track_fn=None, on_progress=lambda p: None, run_seeds=None):
+    """`run_seeds(seeds) -> [boxes per seed]` runs every seed elsewhere at once (cloud.fill_seeds_runner);
+    by default they run here one after another."""
+    t0 = time.time()
     have = set(int(f) for f in player["frame"])
     got = {}  # frame -> box; first seed to reach a frame wins
     ss = seeds(player, ball, n_frames_total, fps, seconds, max_runs)
-    for n, s in enumerate(ss):
+    if run_seeds:
+        results = run_seeds(ss) if ss else []
+        on_progress(1.0)
+    else:
+        results = []
+        for n, s in enumerate(ss):
+            results.append(run_seed(proxy, w, h, s, fps, track_fn))
+            on_progress((n + 1) / len(ss))
+    for s, boxes in zip(ss, results):
         step = 1 if s["direction"] == "forward" else -1
-        start = s["frame"] if step == 1 else max(0, s["frame"] - s["limit"])
-        frames = _decode(proxy, w, h, start, s["limit"] + 1, fps)
-        si = s["frame"] - start
-        if si < len(frames):
-            prev = s["box"]
-            for k, m in enumerate(track_fn(frames, si, s["box"], s["direction"])[:s["limit"]], 1):
-                b = None if m is None else mask_to_box(m)
-                if b is None or not keep(b, prev, s["box"]):
-                    break
-                f = s["frame"] + step * k
-                if f not in have and f not in got:
-                    got[f] = b
-                prev = b
-        on_progress((n + 1) / len(ss))
+        for k, b in enumerate(boxes, 1):
+            f = s["frame"] + step * k
+            if f not in have and f not in got:
+                got[f] = b
     fs = sorted(got)
     rows = {"frame": np.array(fs, np.int32), "t": np.array([f / fps for f in fs], np.float32),
             "track_id": np.full(len(fs), -2, np.int32),

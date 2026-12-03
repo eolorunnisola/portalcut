@@ -99,3 +99,39 @@ def test_cloud_tracking_keeps_chunk_numbers(tmp_path, monkeypatch):
     pipeline.run("j1", job)
     assert seen["numbers"] == {"3": {"number": "13"}}
     assert db.get("j1")["meta"]["numbers"] == {"read": 1}
+
+
+def test_uploads_default_to_cloud_when_available(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from portalcut import app as app_mod
+    from portalcut import db, ingest
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "portalcut.db")
+    monkeypatch.setattr(ingest, "run", lambda *a: None)  # settings only; no processing
+    db.init()
+    client = TestClient(app_mod.app)
+    up = lambda q="": client.post(f"/api/jobs?filename=g.mp4{q}", content=b"x").json()["meta"]["config"]["cloud"]
+    assert up() is False                                     # Modal not set up
+    monkeypatch.setattr(cloud, "available", lambda: True)
+    assert up() is True and up("&cloud=false") is False      # set up: on by default, still switchable
+
+
+def test_fill_seeds_runner_keeps_seeds_in_their_chunk(tmp_path, monkeypatch):
+    assert cloud.fill_seeds_runner(tmp_path, 64, 36, 10) is None  # local job: seeds run here
+    (tmp_path / "cloud.json").write_text(json.dumps({"proxies": ["a.mp4", "b.mp4"], "chunk_frames": 3000}))
+    calls = []
+
+    class Fn:
+        def starmap(self, args):
+            calls.extend(args)
+            return [[[1, 2, 3, 4]] for _ in args]
+
+    monkeypatch.setattr(cloud.modal.Function, "from_name", lambda app, name: Fn())
+    run = cloud.fill_seeds_runner(tmp_path, 64, 36, 10)
+    box = np.float32([0, 0, 5, 5])
+    out = run([{"frame": 2995, "direction": "forward", "limit": 20, "box": box},     # 4 frames left in chunk 0
+               {"frame": 3002, "direction": "backward", "limit": 20, "box": box}])   # 2 frames back in chunk 1
+    assert [(c[0], c[1], c[5]["frame"], c[5]["limit"]) for c in calls] == [("a.mp4", 0, 2995, 4),
+                                                                           ("b.mp4", 3000, 3002, 2)]
+    assert out[0][0].tolist() == [1, 2, 3, 4]

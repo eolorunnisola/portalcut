@@ -36,6 +36,11 @@ def test_read_frames_and_debug_video(sample, tmp_path):
     dur = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(out)],
                          capture_output=True, text=True).stdout
     assert abs(float(dur) - 2.0) < 0.3
+    late = tmp_path / "late.mp4"  # from 1 s in: still 2 s long, boxes looked up by the whole video's frame
+    track.debug_video(proxy, track.load(tmp_path / "t.npz"), 320, 180, 5, late, seconds=2, start=1.0)
+    dur = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(late)],
+                         capture_output=True, text=True).stdout
+    assert abs(float(dur) - 2.0) < 0.3
 
 
 def test_upload_runs_tracking_end_to_end(sample, tmp_db):

@@ -28,6 +28,10 @@ import numpy as np
 APP_NAME = "portalcut"
 CHUNK_SECONDS = 300      # 2-hour game -> 24 containers; shorter chunks finish sooner but split more tracks
 GPU = "L4"
+# Modal's starter plan runs at most 10 GPUs at once per workspace; past that, calls queue. These caps keep both
+# functions inside it together (raise them on a bigger plan): a 2-hour game's 24 chunks run in 3 waves of 8.
+MAX_CHUNK_GPUS = 8
+MAX_SAM2_GPUS = 2       # each container loads SAM 2 once and works through ~10 gap fills
 DETECT_BATCH = 32        # frames per detector call on the GPU (8 locally)
 
 app = modal.App(APP_NAME)
@@ -41,6 +45,11 @@ def _download_models() -> None:
     from portalcut import reid
     RFDETRMedium()
     reid._load_embedder()
+    from transformers import Sam2VideoModel, Sam2VideoProcessor
+
+    from portalcut import gapfill
+    Sam2VideoProcessor.from_pretrained(gapfill.CKPT)
+    Sam2VideoModel.from_pretrained(gapfill.CKPT)
 
 
 image = (
@@ -69,6 +78,7 @@ def make_chunk_proxy(src: Path, dst: Path, start: float, seconds: float, fps: fl
 
 
 @app.function(image=image, gpu=GPU, cpu=8.0, memory=16384, volumes={"/vol": volume}, timeout=1800,
+              max_containers=MAX_CHUNK_GPUS,
               secrets=[modal.Secret.from_name("portalcut-anthropic")])
 def process_chunk(video: str, index: int, start: float, seconds: float, config: dict, job_key: str = "",
                   budget: float = 0.0) -> dict:
@@ -120,6 +130,38 @@ def process_chunk(video: str, index: int, start: float, seconds: float, config: 
             "tar": buf.getvalue()}
 
 
+@app.function(image=image, gpu=GPU, volumes={"/vol": volume}, timeout=600, max_containers=MAX_SAM2_GPUS)
+def sam2_seed(proxy: str, start_frame: int, w: int, h: int, fps: float, seed: dict) -> list[list[float]]:
+    """One SAM 2 gap fill (gapfill.run_seed) on one chunk's proxy; `seed` frame numbers are the whole game's."""
+    from portalcut import gapfill
+    s = seed | {"frame": seed["frame"] - start_frame, "box": np.array(seed["box"], np.float32)}
+    return [b.tolist() for b in gapfill.run_seed(Path("/vol") / proxy, w, h, s, fps)]
+
+
+def fill_seeds_runner(job_dir: Path, w: int, h: int, fps: float):
+    """For gapfill.fill: run every seed at once on Modal, reading the chunk proxies on the volume.
+    None for a job processed locally (no cloud.json): those seeds run on this machine."""
+    info = Path(job_dir) / "cloud.json"
+    if not info.exists():
+        return None
+    d = json.loads(info.read_text())
+    proxies, cf = d["proxies"], int(d.get("chunk_frames", CHUNK_SECONDS * fps))
+
+    def run(seeds: list[dict]) -> list[list[np.ndarray]]:
+        args = []
+        for s in seeds:
+            i = min(s["frame"] // cf, len(proxies) - 1)
+            lo, hi = i * cf, (i + 1) * cf - 1  # a seed stays inside its chunk: tracks are split there anyway
+            room = hi - s["frame"] if s["direction"] == "forward" else s["frame"] - lo
+            args.append((proxies[i], lo, w, h, fps, {"frame": int(s["frame"]), "direction": s["direction"],
+                                                     "limit": int(max(0, min(s["limit"], room))),
+                                                     "box": [float(v) for v in s["box"]]}))
+        fn = modal.Function.from_name(APP_NAME, "sam2_seed")
+        return [[np.array(b, np.float32) for b in r] for r in fn.starmap(args)]  # results in seed order
+
+    return run
+
+
 def proxy_path(job_key: str, index: int) -> str:
     return f"proxies/{job_key}/{index:03d}.mp4"
 
@@ -133,6 +175,11 @@ def chunk_spans(duration: float, chunk: float = CHUNK_SECONDS) -> list[tuple[flo
         out.append((float(s), float(min(chunk, duration - s))))
         s += int(chunk)
     return out
+
+
+def available() -> bool:
+    """True when this machine can call Modal (`modal setup` was run, or a token is in the environment)."""
+    return (Path.home() / ".modal.toml").exists() or bool(os.environ.get("MODAL_TOKEN_ID"))
 
 
 def upload(src: Path) -> str:
@@ -278,11 +325,13 @@ def run(src: Path, job_dir: Path, config: dict, on_progress=lambda p: None) -> d
     t_gpu = time.time() - t0 - t_upload
     m = merge(job_dir, results, cfg.detect_fps, reid.SELECT_FRAMES)
     (Path(job_dir) / "cloud.json").write_text(json.dumps(
-        {"proxies": [proxy_path(job_key, r["index"]) for r in sorted(results, key=lambda r: r["index"])]}))
+        {"proxies": [proxy_path(job_key, r["index"]) for r in sorted(results, key=lambda r: r["index"])],
+         "chunk_frames": int(CHUNK_SECONDS * cfg.detect_fps)}))
     stats = [r["tracking"] for r in results]
     nums = [r["numbers"] for r in results if r.get("numbers")]
     return {
-        "proxy": results[0]["proxy"] | {"duration_sec": round(sum(r["proxy"]["duration_sec"] for r in results), 3)},
+        "proxy": results[0]["proxy"] | {"duration_sec": round(sum(r["proxy"]["duration_sec"] for r in results), 3),
+                                        "fps": cfg.detect_fps},
         "numbers": {k: round(sum(n[k] for n in nums), 4) for k in ("read", "skipped_over_budget", "cost_usd",
                                                                    "api_calls", "cached_calls")} if nums else None,
         "tracking": stats[0] | {"frames": sum(s["frames"] for s in stats), "tracks": m["tracks"],

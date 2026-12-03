@@ -47,7 +47,9 @@ async def upload(request: Request, filename: str):
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXT:
         raise HTTPException(400, f"unsupported file type {ext or '(none)'}; use {sorted(ALLOWED_EXT)}")
-    cfg = _config(dict(request.query_params))
+    settings = dict(request.query_params)
+    settings.setdefault("cloud", cloud.available())  # Modal GPUs when this machine is set up for them
+    cfg = _config(settings)
     job_id = uuid.uuid4().hex[:12]
     job_dir = db.DATA_DIR / job_id
     job_dir.mkdir(parents=True)
@@ -310,7 +312,8 @@ def _finish(job_id: str, job_dir: Path) -> None:
         p = meta["proxy"]
         cloud.ensure_proxy(job_dir)  # a cloud job may still be downloading its proxy
         meta["selection"] = reid.finish(job_dir, p["width"], p["height"], _fps(meta),
-                                        on_progress=lambda x: db.update(job_id, progress=round(x, 3)))
+                                        on_progress=lambda x: db.update(job_id, progress=round(x, 3)),
+                                        run_seeds=cloud.fill_seeds_runner(job_dir, p["width"], p["height"], _fps(meta)))
         db.update(job_id, status="ready", progress=1.0, meta=meta)
     except Exception as e:
         db.update(job_id, status="failed", error=f"selection: {type(e).__name__}: {e}"[:1000])

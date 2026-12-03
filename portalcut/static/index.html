@@ -141,10 +141,18 @@ function render(job) {
     const dl = el('dl');
     const rows = [['Duration', fmtTime(m.duration_sec)], ['Source', `${m.width}×${m.height} @ ${m.fps} fps, ${m.video_codec}`],
       ['Size', (m.size_bytes / 1e9).toFixed(2) + ' GB'], ['Audio', m.has_audio ? 'yes' : 'none']];
-    if (m.proxy) rows.push(['Proxy', `${m.proxy.width}×${m.proxy.height} @ ${m.proxy.fps} fps`],
-      ['Processing time', m.ingest_cpu_seconds + ' s'], ['Cost', '$' + m.cost_usd.toFixed(2)]);
+    const c = m.cloud;  // set on jobs processed on Modal GPUs
+    // GPU estimate: container seconds at Modal's L4 list price (~$0.80/h, modal.com/pricing); start-up not counted
+    const gpuUsd = c ? c.per_chunk.reduce((a, x) => a + Object.values(x).reduce((p, q) => p + q, 0), 0) * 0.80 / 3600 : 0;
+    const numUsd = (m.numbers && m.numbers.cost_usd) || 0;
+    const secs = m.ingest_cpu_seconds + (c ? c.upload_seconds + c.chunks_seconds + c.merge_seconds : 0);
+    if (m.proxy) rows.push(['Proxy', `${m.proxy.width}×${m.proxy.height}` + (m.proxy.fps ? ` @ ${m.proxy.fps} fps` : '')],
+      ['Processing time', `${secs.toFixed(0)} s` + (c ? ` (upload to Modal ${c.upload_seconds.toFixed(0)} s)` : '')],
+      ['Cost', '$' + (m.cost_usd + numUsd + gpuUsd).toFixed(2) +
+               (c ? ` (GPUs about $${gpuUsd.toFixed(2)}, jersey numbers $${numUsd.toFixed(2)})` : '')]);
     const t = m.tracking;
-    if (t) rows.push(['Tracking', `${t.seconds} s (${t.x_realtime}× real time) on ${t.device}, ${t.sample_fps} frames/s`],
+    if (t) rows.push(['Tracking', c ? `${t.chunks} chunks in parallel on Modal ${t.gpu} GPUs, ${t.sample_fps} frames/s`
+                                    : `${t.seconds} s (${t.x_realtime}× real time) on ${t.device}, ${t.sample_fps} frames/s`],
       ['Found', `${t.tracks} player tracks, ${t.people_per_frame} people per frame, ball in ${t.ball_found_pct}% of frames`]);
     for (const [k, v] of rows) dl.append(el('dt', {}, k), el('dd', { style: 'margin:0' }, v));
     card.append(dl);
@@ -156,7 +164,7 @@ function render(job) {
       `Found in ${x.coverage_pct}% of sampled frames (${x.minutes_visible} min), across ${x.accepted.length} track pieces. ` +
       `You confirmed ${x.confirmed.length}, rejected ${x.rejected.length}.`));
     card.append(el('video', { src: `/api/jobs/${job.id}/debug_player?v=${x.version || 0}`, controls: true, preload: 'metadata' }));
-    card.append(el('div', { className: 'status' }, 'Check: the orange "you" box should follow only your player (first 2 minutes).'));
+    card.append(el('div', { className: 'status' }, 'Check: the orange "you" box should follow only your player (2 minutes from where you first appear).'));
     card.append(actionButton('Change selection', async () => {
       await post(`/api/jobs/${job.id}/select/reset`); delete card.dataset.final; refresh();
     }));
@@ -165,7 +173,8 @@ function render(job) {
     selectPanel(job, card);
     const d = el('details', { style: 'margin-top:16px' });
     d.append(el('summary', { className: 'status' }, 'Annotated video: every player, IDs, team colours, trails, ball'));
-    d.append(el('video', { src: `/api/jobs/${job.id}/annotated`, controls: true, preload: 'none' }));
+    if (!(m.annotated && m.annotated.skipped))  // cloud runs skip the annotated video
+      d.append(el('video', { src: `/api/jobs/${job.id}/annotated`, controls: true, preload: 'none' }));
     d.append(el('a', { href: `/dashboard?job=${job.id}`, className: 'status' }, 'Open the analytics dashboard'));
     card.append(d);
   } else if (job.status === 'ready') {

@@ -390,7 +390,7 @@ GAP_SEEDS, GAP_SECONDS = 20, 2.0  # SAM 2 runs ~1.1 s/frame on a Mac: 20 edges x
 
 
 def finish(job_dir: Path, w: int, h: int, fps: float = track.SAMPLE_FPS, gap_fill: bool = True,
-           on_progress=lambda p: None) -> dict:
+           on_progress=lambda p: None, run_seeds=None) -> dict:
     """Freeze the selection: write the player's per-frame boxes and a player-only debug video.
     gap_fill follows the player with SAM 2 for a few seconds where tracking lost him (clumps, jumps)."""
     t0 = time.time()
@@ -407,13 +407,16 @@ def finish(job_dir: Path, w: int, h: int, fps: float = track.SAMPLE_FPS, gap_fil
         tr = track.load(job_dir / "tracks.npz")
         bm = tr["cls"] == track.BALL
         extra, _ = gapfill.fill(job_dir / "proxy.mp4", w, h, rows, {"t": tr["t"][bm], "xyxy": tr["xyxy"][bm]},
-                                sel.total_frames, fps, GAP_SECONDS, GAP_SEEDS, on_progress=on_progress)
+                                sel.total_frames, fps, GAP_SECONDS, GAP_SEEDS, on_progress=on_progress,
+                                run_seeds=run_seeds)
         added = len(extra["frame"])
         order = np.argsort(np.r_[rows["frame"], extra["frame"]], kind="stable")
         rows = {k: np.concatenate([rows[k], extra[k]])[order] for k in rows}
     np.savez_compressed(job_dir / "player.npz", **rows)
-    track.debug_video(job_dir / "proxy.mp4", rows, w, h, fps,
-                      job_dir / "debug_player.mp4", seconds=PLAYER_DEBUG_SECONDS, label="you")
+    # start where the player first appears, not at tip-off: a player off the bench may not show for minutes
+    first = float(rows["frame"].min()) / fps if len(rows["frame"]) else 0.0
+    track.debug_video(job_dir / "proxy.mp4", rows, w, h, fps, job_dir / "debug_player.mp4",
+                      seconds=PLAYER_DEBUG_SECONDS, label="you", start=max(0.0, first - 2.0))
     summary.pop("questions")
     # version changes on every rebuild so the page asks for the new video instead of a cached old one
     return summary | {"gap_filled_frames": added, "seconds": round(time.time() - t0, 1), "version": time.time_ns()}

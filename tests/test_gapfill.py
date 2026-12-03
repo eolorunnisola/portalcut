@@ -87,3 +87,13 @@ def test_fill_stops_on_empty_mask(proxy):
     p = rows(list(range(5, 10)) + list(range(20, 25)), box=(100, 40, 130, 100))
     new, _ = g.fill(proxy, 320, 180, p, NOBALL, 30, track_fn=mover(stop_at=2))
     assert set(new["frame"].tolist()) == {10, 11, 18, 19, 3, 4, 25, 26}
+
+
+def test_fill_with_run_seeds_matches_local(proxy):
+    """Running every seed elsewhere at once (the Modal path) gives the same boxes as one after another."""
+    p = rows(list(range(5, 10)) + list(range(20, 25)), box=(100, 40, 130, 100))
+    local, _ = g.fill(proxy, 320, 180, p, NOBALL, 30, track_fn=mover(stop_at=2))
+    runner = lambda ss: [g.run_seed(proxy, 320, 180, s, 5, mover(stop_at=2)) for s in ss]
+    remote, _ = g.fill(proxy, 320, 180, p, NOBALL, 30, run_seeds=runner)
+    assert remote["frame"].tolist() == local["frame"].tolist()
+    assert np.array_equal(remote["xyxy"], local["xyxy"])
