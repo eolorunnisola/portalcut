@@ -75,7 +75,9 @@ def score_player(key: list, player: dict, target: str, fps: float) -> dict:
             "coverage": r(found, visible), "precision": r(found, found + wrong)}
 
 
-def simulate(job_dir: Path, key: list, target: str, fps: float, clicks: int = 12) -> dict:
+def simulate(job_dir: Path, key: list, target: str, fps: float, clicks: int = 12, score_key: list | None = None) -> dict:
+    """`key` answers the clicks and questions; coverage and precision are scored on `score_key` (default: key),
+    e.g. only the keyframes after a player comes back from the bench."""
     sel = reid.Selection(job_dir)
     sel.pos, sel.neg, sel.prev = set(), set(), None  # start fresh, never saved
     rows = sel.rows
@@ -105,7 +107,7 @@ def simulate(job_dir: Path, key: list, target: str, fps: float, clicks: int = 12
     first_of = np.unique(p["frame"][order], return_index=True)[1]
     p = {k: v[order[first_of]] for k, v in p.items()}
     wrong_tracks = sorted({t for t in acc if t in truth and truth[t] != target})
-    return score_player(key, p, target, fps) | {
+    return score_player(score_key or key, p, target, fps) | {
         "first_click_in_select_frames": bool(in_select), "answers": asked, "skipped_questions": skipped,
         "accepted_tracks": len(acc), "true_tracks": len(mine), "accepted_wrong_tracks": wrong_tracks}
 
@@ -116,6 +118,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("key", type=Path)
     ap.add_argument("--player", help='e.g. "Arizona-13"; default: every named player in the key')
     ap.add_argument("--clicks", type=int, default=12)
+    ap.add_argument("--score-after", type=float, help="score only keyframes at or after this time (s)")
     a = ap.parse_args(argv)
     from portalcut import db
     job = Path(a.job) if Path(a.job).is_dir() else db.DATA_DIR / a.job
@@ -125,7 +128,8 @@ def main(argv: list[str] | None = None) -> int:
     key = json.loads(a.key.read_text())
     names = [a.player] if a.player else sorted({l for kf in key for l in kf["labels"]
                                                  if l.startswith(TEAMS) and not l.endswith("-?")})
-    res = [simulate(job, key, n, fps, a.clicks) for n in names]
+    after = [kf for kf in key if kf["t"] >= a.score_after] if a.score_after is not None else None
+    res = [simulate(job, key, n, fps, a.clicks, after) for n in names]
     for r in res:
         print(" ".join(f"{k}={v}" for k, v in r.items()), flush=True)
     ok = [r for r in res if "error" not in r]

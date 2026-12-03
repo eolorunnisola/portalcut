@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-TEAMS = ("UConn", "Arizona")
+TEAMS = ("UConn", "Arizona", "Illinois", "Duke")  # label prefixes in the answer keys under eval/
 
 
 def _iou(a: np.ndarray, b: np.ndarray) -> np.ndarray:
