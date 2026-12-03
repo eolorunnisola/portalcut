@@ -3,6 +3,7 @@
 import hashlib
 import json
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -10,6 +11,7 @@ from pydantic import BaseModel
 from portalcut.events import HAIKU, PRICE, _client, _image
 
 BATCH = 10
+WORKERS = 16  # concurrent Haiku calls: a 2-hour game has hundreds of batches
 PROMPT_VERSION = 1  # bump to invalidate the cache when the prompt changes
 
 
@@ -75,18 +77,22 @@ def read_numbers(job_dir: Path, tids: list[int], budget: float = 1.0, client=Non
     numbers = {str(k): v for k, v in load_numbers(job_dir).items()}
     todo = [t for t in tids if str(t) not in numbers and (job_dir / "crops" / f"{t}_torso.jpg").exists()]
     spent, calls, cached, n_read = 0.0, 0, 0, 0
-    for i in range(0, len(todo), BATCH):
-        if spent >= budget:
-            break
-        batch = todo[i:i + BATCH]
-        r = read_batch(job_dir, batch, client)
-        spent += r["cost"]
-        calls += not r["cached"]
-        cached += r["cached"]
-        for tid in batch:
-            rd = r["readings"].get(tid, [])
-            numbers[str(tid)] = vote(rd) | {"readings": rd}
-        n_read += len(batch)
+    batches = [todo[i:i + BATCH] for i in range(0, len(todo), BATCH)]
+    client = client or (_client() if batches else None)
+    with ThreadPoolExecutor(WORKERS) as pool:
+        while batches and spent < budget:
+            # the first call alone prices a batch; later waves stay within what is left of the budget
+            per = spent / max(calls, 1)
+            n = 1 if not calls else max(1, min(WORKERS, int((budget - spent) / per) if per else WORKERS))
+            wave, batches = batches[:n], batches[n:]
+            for batch, r in zip(wave, pool.map(lambda b: read_batch(job_dir, b, client), wave)):
+                spent += r["cost"]
+                calls += not r["cached"]
+                cached += r["cached"]
+                for tid in batch:
+                    rd = r["readings"].get(tid, [])
+                    numbers[str(tid)] = vote(rd) | {"readings": rd}
+                n_read += len(batch)
     (job_dir / "numbers.json").write_text(json.dumps(numbers, indent=1))
     return {"read": n_read, "skipped_over_budget": len(todo) - n_read, "cost_usd": round(spent, 4),
             "api_calls": calls, "cached_calls": cached}

@@ -8,6 +8,7 @@ stage never fails the job: tracking output stays usable if Gemini is down or not
 
 import json
 import logging
+import threading
 from pathlib import Path
 
 from portalcut import db, track
@@ -32,8 +33,8 @@ def _identities(job_dir: Path) -> dict[int, dict]:
 def _run(job_id: str, job_dir: Path, start_stage: str) -> None:
     meta = db.get(job_id)["meta"]
     cfg = Config.from_dict(meta.get("config"))
-    p = meta["proxy"]
-    w, h = p["width"], p["height"]
+    p = meta.get("proxy") or {}  # a cloud job has no proxy until its tracking stage brings one back
+    w, h = p.get("width"), p.get("height")
     proxy = job_dir / "proxy.mp4"
 
     def progress(x: float) -> None:
@@ -44,7 +45,27 @@ def _run(job_id: str, job_dir: Path, start_stage: str) -> None:
         for stage in STAGES[STAGES.index(start_stage):]:
             db.update(job_id, status=stage, progress=0, error=None)
             log.info("job %s: %s", job_id, stage)
-            if stage == "tracking":
+            if stage == "tracking" and cfg.cloud:
+                from portalcut import cloud
+                for name in INVALIDATED_BY_TRACKING + ("proxy.mp4", "cloud.json"):  # before: the run writes numbers.json
+                    (job_dir / name).unlink(missing_ok=True)
+                res = cloud.run(next(job_dir.glob("source.*")), job_dir, cfg.to_dict(), progress)
+                for key in ("selection", "plays", "numbers", "identities", "annotated", "analytics", "analysis"):
+                    meta.pop(key, None)
+                p = meta["proxy"] = res["proxy"] | {"path": "proxy.mp4"}
+                w, h = p["width"], p["height"]
+                meta["tracking"], meta["features"], meta["cloud"] = res["tracking"], res["features"], res["cloud"]
+                if res["numbers"]:
+                    meta["numbers"] = res["numbers"]  # read in the chunk containers
+                # the proxy is only needed once someone selects a player: fetch it while the job finishes
+                threading.Thread(target=cloud.ensure_proxy, args=(job_dir,), daemon=True).start()
+            elif stage == "numbers" and cfg.cloud and meta.get("numbers") and (job_dir / "numbers.json").exists():
+                pass  # read in the chunk containers
+            elif stage == "features" and cfg.cloud:
+                pass  # built with tracking, in the same chunk containers
+            elif stage == "annotating" and cfg.cloud:
+                meta["annotated"] = {"skipped": "cloud run: annotated video not rendered"}
+            elif stage == "tracking":
                 from portalcut.detect import RFDETRDetector
                 res = track.track(proxy, w, h, p["duration_sec"], cfg.detect_fps, progress,
                                   detector=RFDETRDetector(cfg.person_conf, cfg.ball_conf),
@@ -88,7 +109,8 @@ def _run(job_id: str, job_dir: Path, start_stage: str) -> None:
                 a = analytics.run(job_dir, meta)
                 meta["analytics"] = {"players": len(a["players"]), "units": a["units"], "calibrated": a["calibrated"]}
             elif stage == "analysis" and cfg.gemini:
-                from portalcut import analysis
+                from portalcut import analysis, cloud
+                cloud.ensure_proxy(job_dir)
                 try:
                     r = analysis.analyze(job_dir, meta, interval_s=cfg.gemini_interval_s)
                     meta["analysis"] = {k: r.get(k) for k in ("model", "frames_sent", "requests", "input_tokens",

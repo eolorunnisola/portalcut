@@ -20,6 +20,8 @@ class Config:
     jersey_numbers: bool = True      # read numbers with Claude Haiku (~$0.02 per 3 min, ~$0.90 per 2 h game; capped at $1) to link tracklets
     gemini: bool = False             # optional Gemini Flash analysis after tracking
     gemini_interval_s: float = 30.0  # one sampled frame every this many seconds
+    cloud: bool = False              # decode, track and cut features on Modal GPUs in parallel chunks (portalcut/cloud.py);
+                                     # skips the local proxy and the annotated video (minutes instead of hours per game)
 
     def __post_init__(self):
         if not 240 <= self.proxy_height <= 2160:

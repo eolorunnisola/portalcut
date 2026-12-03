@@ -19,7 +19,7 @@ import time
 import uuid
 from pathlib import Path
 
-from portalcut import db, ingest
+from portalcut import cloud, db, ingest
 from portalcut.config import Config, load_env
 
 SUMMARY_KEYS = ("tracking", "live", "features", "numbers", "identities", "annotated", "analytics", "analysis")
@@ -66,6 +66,10 @@ def run(video: Path, out_dir: Path, config: dict, roster: Path | None = None, wo
     finally:
         stop.set()
     job = db.get(job_id)
+    if cfg.cloud and job["status"] == "ready":  # the job is usable now; fetch its proxy for the folder's copy
+        t = time.time()
+        cloud.ensure_proxy(job_dir)
+        print(f"proxy downloaded in {time.time() - t:.0f} s (after the job was ready)", flush=True)
     src.unlink()
     if keep_source:
         shutil.copy(video, src)

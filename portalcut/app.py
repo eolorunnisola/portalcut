@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 
 from pydantic import BaseModel
 
-from portalcut import db, events, ingest, jersey, pipeline, reid, track
+from portalcut import cloud, db, events, ingest, jersey, pipeline, reid, track
 from portalcut.config import Config, load_env
 
 ALLOWED_EXT = {".mp4", ".mov", ".m4v", ".mkv"}
@@ -308,6 +308,7 @@ def _finish(job_id: str, job_dir: Path) -> None:
         if meta.pop("selection", None) is not None:  # never show an old result beside half-rebuilt files
             db.update(job_id, meta=meta)
         p = meta["proxy"]
+        cloud.ensure_proxy(job_dir)  # a cloud job may still be downloading its proxy
         meta["selection"] = reid.finish(job_dir, p["width"], p["height"], _fps(meta),
                                         on_progress=lambda x: db.update(job_id, progress=round(x, 3)))
         db.update(job_id, status="ready", progress=1.0, meta=meta)
@@ -360,6 +361,7 @@ class PlaysRequest(BaseModel):
 def _find_plays(job_id: str, job_dir: Path, req: PlaysRequest) -> None:
     try:
         meta = db.get(job_id)["meta"]
+        cloud.ensure_proxy(job_dir)
         meta["plays"] = events.detect(job_dir, meta, start=req.start, seconds=req.seconds, budget=req.budget,
                                       on_progress=lambda x: db.update(job_id, progress=round(x, 3)))
         db.update(job_id, status="ready", progress=1.0, meta=meta)
@@ -415,7 +417,7 @@ def debug_player(job_id: str):
 
 @app.get("/api/jobs/{job_id}/proxy")
 def proxy(job_id: str):
-    if _job(job_id)["status"] != "ready":
+    if _job(job_id)["status"] != "ready" or not cloud.ensure_proxy(db.DATA_DIR / job_id):
         raise HTTPException(409, "proxy not ready")
     return FileResponse(db.DATA_DIR / job_id / "proxy.mp4", media_type="video/mp4")
 

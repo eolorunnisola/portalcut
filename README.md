@@ -80,6 +80,25 @@ or in `config` when re-running (`POST /api/jobs/{id}/track`):
 Every distance and speed is labelled with its units. Without calibration they are **estimates in image
 pixels** (screen positions, distorted by camera pans), not real-world measurements.
 
+## Run on Modal GPUs (minutes per game)
+
+`cloud=true` splits the game into 5-minute chunks and processes them all at once on Modal L4 GPUs
+(`portalcut/cloud.py`): decode to a 10 fps proxy, detect and track, crops and re-ID features, jersey numbers.
+The Mac merges the chunks and builds identities. The proxy stays on Modal until something needs it.
+
+```bash
+uv run modal setup                                                        # once: link your Modal account
+uv run --with python-dotenv modal secret create portalcut-anthropic --from-dotenv .env   # jersey-number key
+uv run modal deploy portalcut/cloud.py                                    # after changing cloud.py or deps
+uv run python -m portalcut.batch game.mp4 --out runs --set cloud=true
+```
+
+Measured on a 24-minute Illinois–Duke recording (2.6 GB, 60 fps): **257 s to ready** (5 L4 chunks 206 s,
+jersey reads inside the chunks), proxy downloaded 40 s later in the background, about $0.35 (GPU ~$0.20,
+jersey reads $0.14). The same video took about an hour locally on the Mac. Not yet measured on a 2-hour game;
+the crop download (~170 MB per 24 min) is the part that still grows with length. The annotated video is
+not rendered on cloud runs. The upload to Modal is separate: 12 minutes for 2.6 GB on this connection.
+
 ## Run on Google Colab
 
 Heavy processing (detection, tracking, tracker sweeps) can run on a free or paid Colab GPU instead of this Mac.

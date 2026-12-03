@@ -86,14 +86,16 @@ def run(job_id: str, job_dir: Path, src: Path) -> None:
         meta = probe(src) | {"config": cfg.to_dict()}
         db.update(job_id, status="making_proxy", meta=meta)
 
-        make_proxy(src, job_dir / "proxy.mp4", meta["duration_sec"],
-                   lambda p: db.update(job_id, progress=round(p, 3)), cfg.proxy_height)
+        if not cfg.cloud:  # a cloud run makes small per-chunk proxies on Modal instead
+            make_proxy(src, job_dir / "proxy.mp4", meta["duration_sec"],
+                       lambda p: db.update(job_id, progress=round(p, 3)), cfg.proxy_height)
 
         db.update(job_id, status="audio", progress=0)
         rms = audio_rms(src, job_dir / "audio.wav") if meta["has_audio"] else []
         (job_dir / "audio_rms.json").write_text(json.dumps(rms))
 
-        meta["proxy"] = probe(job_dir / "proxy.mp4") | {"path": "proxy.mp4"}
+        if not cfg.cloud:
+            meta["proxy"] = probe(job_dir / "proxy.mp4") | {"path": "proxy.mp4"}
         meta["audio_seconds"] = len(rms)
         meta["ingest_cpu_seconds"] = round(time.time() - t0, 1)
         meta["cost_usd"] = 0.0  # all local in Pass 0
